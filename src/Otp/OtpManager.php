@@ -114,6 +114,25 @@ final class OtpManager
                 return OtpResult::cooldown($config['resend_after']);
             }
 
+            /*
+             * ⚠️ The daily cap, per NUMBER rather than per purpose: re-sending
+             * resets a challenge's guess budget, so without a cap the cooldown alone
+             * allows thousands of guesses and SMS per number per day.
+             *
+             * The window opens with the first code and lasts 24 hours. Refused as a
+             * cooldown until it closes, so the caller needs no new branch.
+             */
+            $sent = $this->key('daily', $number->e164, '*');
+            $until = $this->key('daily-until', $number->e164, '*');
+            $this->cache()->add($until, Carbon::now()->addDay()->getTimestamp(), 86400);
+            $this->cache()->add($sent, 0, 86400);
+
+            if ($this->cache()->increment($sent) > $config['daily_limit']) {
+                $this->cache()->decrement($sent);
+
+                return OtpResult::cooldown(max(1, (int) $this->cache()->get($until) - Carbon::now()->getTimestamp()));
+            }
+
             $code = $this->generator->generate($config['length']);
 
             /*
@@ -283,12 +302,15 @@ final class OtpManager
     {
         $this->cache()->forget($this->key('challenge', $e164, $purpose));
         $this->cache()->forget($this->key('cooldown', $e164, $purpose));
+        // Nothing was delivered, so it does not count against the day: a provider
+        // outage must not use up somebody's codes.
+        $this->cache()->decrement($this->key('daily', $e164, '*'));
 
         return OtpResult::of($status, $message);
     }
 
     /**
-     * @param  array{length: int, expires: int, resend_after: int, max_attempts: int}  $config
+     * @param  array{length: int, expires: int, resend_after: int, max_attempts: int, daily_limit: int}  $config
      */
     private function write(string $e164, string $purpose, string $code, array $config): void
     {
@@ -336,7 +358,7 @@ final class OtpManager
      * parameter and a nonsensical value fails open. A length of 1 is ten possible
      * codes; an expiry of 0 or a max_attempts of 0 breaks verification outright.
      *
-     * @return array{length: int, expires: int, resend_after: int, max_attempts: int}
+     * @return array{length: int, expires: int, resend_after: int, max_attempts: int, daily_limit: int}
      */
     private function config(): array
     {
@@ -345,6 +367,7 @@ final class OtpManager
             'expires' => (int) config('laravel-sms.otp.expires', 180),
             'resend_after' => (int) config('laravel-sms.otp.resend_after', 90),
             'max_attempts' => (int) config('laravel-sms.otp.max_attempts', 5),
+            'daily_limit' => (int) config('laravel-sms.otp.daily_limit', 10),
         ];
 
         return match (true) {
@@ -354,6 +377,7 @@ final class OtpManager
             $config['expires'] < 1 => throw new SmsException('laravel-sms.otp.expires must be at least one second.'),
             $config['resend_after'] < 0 => throw new SmsException('laravel-sms.otp.resend_after cannot be negative.'),
             $config['max_attempts'] < 1 => throw new SmsException('laravel-sms.otp.max_attempts must be at least one.'),
+            $config['daily_limit'] < 1 => throw new SmsException('laravel-sms.otp.daily_limit must be at least one.'),
             default => $config,
         };
     }

@@ -141,3 +141,23 @@ it('sends rendered text when the binding is in text mode', function () {
     Http::assertSent(fn (Request $r): bool => $r['messageText'] === 'Hi Amid, your order is ready.'
         && $r['mobiles'] === ['09121234567']);
 });
+
+it('refuses to send credentials to an address that is not public https', function (string $url) {
+    [$gateway] = $this->configureGateway(driver: 'smsir', mode: DeliveryMode::Text, body: 'Hello {customer_name}');
+    $gateway->forceFill(['options' => ['url' => $url], 'credentials' => $gateway->credentials])->save();
+
+    Http::fake(['*' => Http::response(['status' => 1, 'data' => ['messageId' => 1]])]);
+
+    $message = Sms::to('09121234567')->template('order-created')->with(['customer_name' => 'Amid'])->send();
+
+    Http::assertNothingSent();
+    expect($message->status)->toBe(\Mizbanha\Sms\Enums\MessageStatus::Failed)
+        ->and($message->attempts->sole()->failure_kind)->toBe(\Mizbanha\Sms\Enums\FailureKind::GatewayConfiguration);
+})->with([
+    'plain http' => 'http://api.sms.ir',
+    'loopback' => 'https://127.0.0.1',
+    'private network' => 'https://10.0.0.5',
+    'localhost' => 'https://localhost:8080',
+    'cloud metadata' => 'https://169.254.169.254',
+    'ipv6 loopback' => 'https://[::1]',
+]);

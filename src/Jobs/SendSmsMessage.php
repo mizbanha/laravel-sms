@@ -106,6 +106,23 @@ class SendSmsMessage implements ShouldQueue, ShouldBeEncrypted
     }
 
     /**
+     * How many times the queue may run this job before calling failed().
+     *
+     * ⚠️ Declared here because the worker's own default is `--tries=1`: without it
+     * the first release() below is already the last run, the queue fails the job,
+     * and a message that was only waiting out a 429 settles as Unknown. The job
+     * outranks the worker flag, so retry.tries means the same on every worker.
+     *
+     * The headroom covers release(10) on lock contention, which also counts as a
+     * run. mayRetry() still bounds the retries on a gateway: once it is false the
+     * dispatcher settles the message and the remaining runs find nothing to do.
+     */
+    public function tries(): int
+    {
+        return max(1, (int) config('laravel-sms.retry.tries', 3)) + 5;
+    }
+
+    /**
      * Whether another attempt on this same gateway is still allowed.
      */
     private function mayRetry(): bool

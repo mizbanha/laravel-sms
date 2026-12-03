@@ -7,7 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **No second send after a run dies mid-call.** The attempt row is now written as `uncertain` before the
+  provider is called and completed when it answers. A rerun that finds it (worker timeout, deploy, crash)
+  settles the message as `unknown` instead of failing over and sending it again.
+- **Retries work on a default worker.** `SendSmsMessage` declares `tries()` (`retry.tries` + 5 for lock
+  contention), so `queue:work`'s `--tries=1` default no longer fails a released job and marks a
+  rate-limited message `unknown`.
+
+### Security
+
+- **Gateway addresses must be public `https://` URLs.** Plain `http`, `localhost` and private, loopback
+  and reserved IPs are refused for every driver before a request is sent (as `GatewayNotConfigured`).
+- **Changing a saved gateway's `options.url` clears its credentials** unless new ones are saved in the
+  same write. ⚠️ Behaviour change: re-enter the key when you move a gateway to another address.
+- **OTP daily cap.** At most `otp.daily_limit` (default 10) codes per number per 24 hours across all
+  purposes; a definitively failed send does not count. Stops SMS pumping and bounds code guessing, which
+  re-sending used to reset.
 
 ## [0.1.1] - 2026-09-23
 

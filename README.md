@@ -353,7 +353,9 @@ to know it.
 ⚠️ **Every OTP send is sensitive**, whether or not the template says so — OTP safety must not depend on
 somebody having ticked a box.
 
-Defaults (`config/laravel-sms.php`): 6 digits, 180s expiry, 90s resend cooldown, 5 attempts. `Otp::send()` is
+Defaults (`config/laravel-sms.php`): 6 digits, 180s expiry, 90s resend cooldown, 5 attempts, and at most
+10 codes per number per 24 hours across every purpose (`otp.daily_limit`; past it, `send()` answers
+`Cooldown` until the window closes). ⚠️ Still throttle your OTP route by IP: the cap is per number. `Otp::send()` is
 synchronous: a code is worth ninety seconds, and immediate multi-gateway failover already provides the
 availability a queue would have been for.
 
@@ -783,6 +785,11 @@ $gateway->forceFill([
 ])->save();
 ```
 
+⚠️ An address must be a public `https://` URL — plain `http`, `localhost` and private or loopback IPs are
+refused before anything is sent, for every driver. And **changing a saved gateway's address clears its
+credentials** unless new ones are saved in the same write, so whoever may edit options cannot redirect a
+stored key to a server of their own.
+
 That override is the **only** white-label support offered. A gateway described as "built on IPPanel" is not
 necessarily API-compatible with it; this driver serves another gateway only when that gateway genuinely
 exposes the same documented contract at a different address. A provider that has diverged needs its own
@@ -895,11 +902,11 @@ free text. The driver says what the integration supports; the account decides th
 every gateway is called at most once per run, an uncertain result stops the message permanently as
 `unknown` rather than being re-sent, and a lock plus a settled-state check makes a re-run job a no-op.
 
-What remains is one unavoidable window, stated plainly: **if the process dies after a provider has
-accepted the request but before the attempt row is written**, the message stays unsettled and a later run
-may hand it to a gateway again — one person, two messages. Closing that would need a two-phase protocol
-with the provider, and none of these providers offers one. The design keeps the window as small as the
-write that follows the HTTP call, and makes every *knowable* ambiguity terminal rather than optimistic.
+A process that dies mid-call — a worker killed by its timeout, a deploy, a crash — is covered too: the
+attempt row is written as `uncertain` **before** the provider is called and completed when it answers, so
+a later run finds it and settles the message as `unknown` instead of sending it again. The cost is that
+such a message is reported `unknown` even when the provider did deliver it; that is the honest answer,
+and never two messages to one person.
 
 ## Operational limitations
 

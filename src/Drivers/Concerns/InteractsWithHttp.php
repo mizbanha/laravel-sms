@@ -36,7 +36,40 @@ trait InteractsWithHttp
     {
         return Http::acceptJson()
             ->timeout((int) config('laravel-sms.http.timeout', 15))
-            ->connectTimeout((int) config('laravel-sms.http.connect_timeout', 5));
+            ->connectTimeout((int) config('laravel-sms.http.connect_timeout', 5))
+            ->beforeSending(function (\Illuminate\Http\Client\Request $request): void {
+                self::assertSafeUrl($request->url());
+            });
+    }
+
+    /**
+     * Refuse to send credentials anywhere but a public HTTPS address.
+     *
+     * ⚠️ Every request carries the gateway's secret - in a header, in Basic auth,
+     * or (Kavenegar) in the path - and the base address is an editable option. An
+     * `http://` address would put that secret on the wire in clear text; a private
+     * or loopback address would let whoever can edit a gateway probe this
+     * application's own network with it. Checked here, on the final URL of every
+     * request, so no driver and no future endpoint can skip it.
+     *
+     * Thrown as GatewayNotConfigured: nothing was sent, another gateway can carry
+     * the message, and this one will fail identically until somebody fixes it.
+     *
+     * shortcut: checks literal IPs and `localhost` only, not what a hostname
+     * resolves to (DNS rebinding); pin resolution to a vetted IP if that matters.
+     */
+    public static function assertSafeUrl(string $url): void
+    {
+        $parts = parse_url($url);
+        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
+
+        $public = filter_var($host, FILTER_VALIDATE_IP) === false
+            ? $host !== '' && $host !== 'localhost' && ! str_ends_with($host, '.localhost')
+            : filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+
+        if (strtolower((string) ($parts['scheme'] ?? '')) !== 'https' || ! $public) {
+            throw GatewayNotConfigured::unsafeUrl();
+        }
     }
 
     /**

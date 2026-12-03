@@ -217,3 +217,56 @@ it('settles an abandoned message as unknown rather than leaving it pending forev
     expect($message->fresh()->status)->toBe(MessageStatus::Unknown)
         ->and($message->fresh()->error)->toContain('worker died');
 });
+
+it('settles a message whose previous run died mid-call as Unknown, without sending it again', function () {
+    /*
+     * The state a worker killed by its timeout leaves behind: the attempt row is
+     * written before the provider is called, so it still says Uncertain, and the
+     * message is still Sending. Calling any gateway now could deliver it twice.
+     */
+    // A healthy backup: without the fix, the rerun fails over to it and sends twice.
+    $this->configureGateway(driver: 'smsir', mode: DeliveryMode::Text, body: 'Hello {customer_name}', key: 'backup', priority: 200);
+    Http::fake(['*' => Http::response(['status' => 1, 'data' => ['messageIds' => [99]]], 200)]);
+
+    $message = queuedFor();
+    $gateway = SmsGateway::query()->where('key', 'primary')->firstOrFail();
+    $message->transitionTo(MessageStatus::Sending);
+    \Mizbanha\Sms\Models\SmsAttempt::query()->create([
+        'sms_message_id' => $message->getKey(),
+        'sms_gateway_id' => $gateway->getKey(),
+        'gateway_key' => $gateway->key,
+        'driver' => $gateway->driver,
+        'sequence' => 1,
+        'mode' => DeliveryMode::Text,
+        'outcome' => \Mizbanha\Sms\Enums\SendOutcome::Uncertain,
+        'retryable_on_same_gateway' => false,
+        'safe_to_failover' => false,
+    ]);
+
+    runJob($message->getKey(), attempts: 2);
+
+    Http::assertNothingSent();
+    expect($message->fresh()->status)->toBe(MessageStatus::Unknown)
+        ->and($message->fresh()->attempts)->toHaveCount(1);
+});
+
+it('records the attempt as Uncertain while the provider call is in flight', function () {
+    Http::fake(function () use (&$during) {
+        $during = \Mizbanha\Sms\Models\SmsAttempt::query()->sole()->outcome;
+
+        return Http::response(['status' => 1, 'data' => ['messageIds' => [99]]], 200);
+    });
+
+    $message = queuedFor();
+    runJob($message->getKey());
+
+    expect($during)->toBe(\Mizbanha\Sms\Enums\SendOutcome::Uncertain)
+        ->and($message->fresh()->status)->toBe(MessageStatus::Accepted)
+        ->and($message->fresh()->attempts->sole()->outcome)->toBe(\Mizbanha\Sms\Enums\SendOutcome::Accepted);
+});
+
+it('declares its own tries so the worker default of one cannot cut retries short', function () {
+    config(['laravel-sms.retry.tries' => 3]);
+
+    expect((new SendSmsMessage(1))->tries())->toBe(8);
+});

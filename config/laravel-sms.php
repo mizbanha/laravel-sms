@@ -405,6 +405,10 @@ return [
         // Wrong guesses before the challenge is destroyed. A wrong guess never
         // extends the expiry.
         'max_attempts' => env('SMS_OTP_MAX_ATTEMPTS', 5),
+        // Codes one number may be sent in 24 hours, across every purpose. Stops a
+        // script from pumping SMS to a number, and caps guessing: each code allows
+        // max_attempts guesses, so a day allows daily_limit × max_attempts.
+        'daily_limit' => env('SMS_OTP_DAILY_LIMIT', 10),
     ],
 
     /*

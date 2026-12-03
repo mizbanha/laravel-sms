@@ -49,6 +49,29 @@ class SmsGateway extends Model
         'country_policy' => 'all',
     ];
 
+    /**
+     * ⚠️ **Moving a gateway to a new address forgets its credentials**, unless new
+     * ones are saved in the same write.
+     *
+     * The address is an ordinary option, and the stored secret is sent to it on
+     * every request. Without this, anybody allowed to edit options could point the
+     * gateway at a server of their own and receive a key they are never allowed to
+     * read. Whoever moves it supplies the key again; until then the gateway fails
+     * as not configured and the message fails over.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (self $gateway): void {
+            if ($gateway->exists
+                && ($gateway->getOriginal('options')['url'] ?? null) !== ($gateway->options['url'] ?? null)
+                // Raw ciphertext, not isDirty(): re-entering the same key is still
+                // supplying it, and every encryption produces new ciphertext.
+                && ($gateway->getAttributes()['credentials'] ?? null) === $gateway->getRawOriginal('credentials')) {
+                $gateway->credentials = null;
+            }
+        });
+    }
+
     protected function casts(): array
     {
         return [

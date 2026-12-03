@@ -82,6 +82,10 @@ final class MessageDispatcher
             return null;
         }
 
+        if ($this->settleInterruptedRun($message)) {
+            return null;
+        }
+
         $template = $message->template;
 
         if ($template === null) {
@@ -236,11 +240,14 @@ final class MessageDispatcher
             // or absurd duration. Observational only: nothing below reads it.
             $started = hrtime(true);
 
+            // ⚠️ Written BEFORE the provider is called. See open().
+            $attempt = $this->open($message, $candidate);
+
             $result = $this->deliver($candidate, $message, $variables);
 
             $durationMs = intdiv(hrtime(true) - $started, 1_000_000);
 
-            $attempt = $this->record($message, $candidate, $result);
+            $this->record($attempt, $message, $candidate, $result);
 
             /*
              * Announced before the breaker records the result and before the
@@ -513,11 +520,57 @@ final class MessageDispatcher
         );
     }
 
-    private function record(SmsMessage $message, GatewayCandidate $candidate, SendResult $result): SmsAttempt
+    /**
+     * A previous run of this message died between handing it to a provider and
+     * writing down the answer - a worker killed by its timeout, a deploy, a crash.
+     *
+     * ⚠️ **Settled from the evidence, never re-sent.** The attempt row open() wrote
+     * before that call still says Uncertain, which is exactly what is known: the
+     * provider may have the message. Walking the chain again would call that
+     * gateway, or the next one, and the recipient would get it twice. An Accepted
+     * row on an unsettled message is the same crash one line later.
+     *
+     * In normal operation neither row can exist on an unsettled message: walk()
+     * settles the message in the same pass that records either outcome.
+     */
+    private function settleInterruptedRun(SmsMessage $message): bool
     {
-        $sensitive = (bool) $message->is_sensitive;
+        if (! $message->exists) {
+            return false;
+        }
 
-        $attempt = SmsAttempt::query()->create([
+        $outcome = $message->attempts()
+            ->whereIn('outcome', [SendOutcome::Accepted, SendOutcome::Uncertain])
+            ->orderByDesc('sequence')
+            ->value('outcome');
+
+        if ($outcome === null) {
+            return false;
+        }
+
+        $outcome = $outcome instanceof SendOutcome ? $outcome : SendOutcome::from($outcome);
+
+        $outcome === SendOutcome::Accepted
+            ? $message->transitionTo(MessageStatus::Accepted)
+            : $message->transitionTo(MessageStatus::Unknown, self::INTERRUPTED);
+
+        return true;
+    }
+
+    private const INTERRUPTED = 'The send was interrupted before the gateway answered. Whether it received the message is not known.';
+
+    /**
+     * The attempt row, written before the provider is called and completed by
+     * record() once it answers.
+     *
+     * ⚠️ It starts as Uncertain - not safe to fail over, not retryable - because
+     * that is the truth for as long as the call is in flight. If this process never
+     * reaches record(), the row stays that way and the next run settles the
+     * message as Unknown instead of sending it again (settleInterruptedRun()).
+     */
+    private function open(SmsMessage $message, GatewayCandidate $candidate): SmsAttempt
+    {
+        return SmsAttempt::query()->create([
             'sms_message_id' => $message->getKey(),
             'sms_gateway_id' => $candidate->gateway->getKey(),
             // Snapshotted, so the evidence survives the gateway being renamed or
@@ -527,6 +580,19 @@ final class MessageDispatcher
             'sequence' => $message->attempts()->count() + 1,
             'mode' => $candidate->binding->mode,
             'pattern_code' => $candidate->binding->pattern_code,
+            'outcome' => SendOutcome::Uncertain,
+            'failure_kind' => FailureKind::Network,
+            'retryable_on_same_gateway' => false,
+            'safe_to_failover' => false,
+            'error' => self::INTERRUPTED,
+        ]);
+    }
+
+    private function record(SmsAttempt $attempt, SmsMessage $message, GatewayCandidate $candidate, SendResult $result): SmsAttempt
+    {
+        $sensitive = (bool) $message->is_sensitive;
+
+        $attempt->forceFill([
             'outcome' => $result->outcome,
             'failure_kind' => $result->failureKind,
             'retryable_on_same_gateway' => $result->retryableOnSameGateway,
@@ -569,7 +635,7 @@ final class MessageDispatcher
                 && $candidate->driver instanceof ReportsDeliveryStatus
                     ? DeliveryStatus::Pending
                     : null,
-        ]);
+        ])->save();
 
         if ($attempt->delivery_status !== null) {
             $message->summariseDelivery($attempt);

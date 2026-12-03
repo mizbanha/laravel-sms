@@ -72,3 +72,21 @@ it('creates gateways disabled unless they are switched on deliberately', functio
 
     expect($gateway->fresh()->is_enabled)->toBeFalse();
 });
+
+it('forgets the credentials when the gateway is moved to a new address without new ones', function () {
+    [$gateway] = $this->configureGateway(driver: 'smsir', credentials: ['api_key' => 'live-secret']);
+
+    // Somebody allowed to edit options, not credentials, points it at their server.
+    $gateway->fill(['options' => ['url' => 'https://attacker.example']])->save();
+
+    expect($gateway->fresh()->credentials)->toBeNull();
+});
+
+it('keeps credentials that are supplied in the same write as the new address', function () {
+    [$gateway] = $this->configureGateway(driver: 'smsir', credentials: ['api_key' => 'live-secret']);
+
+    $gateway->forceFill(['options' => ['url' => 'https://api2.sms.ir'], 'credentials' => ['api_key' => 'live-secret']])->save();
+    $gateway->fill(['label' => 'Renamed'])->save();
+
+    expect($gateway->fresh()->credentials)->toBe(['api_key' => 'live-secret']);
+});

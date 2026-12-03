@@ -555,3 +555,33 @@ it('never returns the code from the public result', function () {
     expect(json_encode($result))->not->toContain(OTP_CODE)
         ->and(print_r($result, true))->not->toContain(OTP_CODE);
 });
+
+it('caps the codes one number can be sent in a day, across purposes', function () {
+    config(['laravel-sms.otp.daily_limit' => 2]);
+    otpTemplate();
+    Http::fake(otpOk());
+
+    expect(Otp::send('09121234567', 'login-otp')->status)->toBe(OtpStatus::Sent)
+        ->and(Otp::send('09121234567', 'login-otp', purpose: 'withdraw')->status)->toBe(OtpStatus::Sent);
+
+    $third = Otp::send('+989121234567', 'login-otp', purpose: 'change-phone');
+
+    expect($third->status)->toBe(OtpStatus::Cooldown)
+        ->and($third->retryAfter)->toBeGreaterThan(86000);
+    Http::assertSentCount(2);
+
+    // Another number is not affected.
+    expect(Otp::send('09129999999', 'login-otp')->status)->toBe(OtpStatus::Sent);
+});
+
+it('does not count a code that definitively failed against the daily cap', function () {
+    config(['laravel-sms.otp.daily_limit' => 1]);
+    otpTemplate();
+
+    Http::fakeSequence()
+        ->push(['status' => 0, 'message' => 'refused'])
+        ->push(['status' => 1, 'data' => ['messageIds' => [7]]]);
+
+    expect(Otp::send('09121234567', 'login-otp')->status)->toBe(OtpStatus::Failed)
+        ->and(Otp::send('09121234567', 'login-otp')->status)->toBe(OtpStatus::Sent);
+});

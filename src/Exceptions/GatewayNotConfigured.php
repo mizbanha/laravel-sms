@@ -60,6 +60,12 @@ final class GatewayNotConfigured extends SmsException
     /**
      * A send pinned to a gateway model that was never saved.
      */
+    public static function unsafeUrl(): self
+    {
+        // The address itself is not quoted: Kavenegar's carries the API key.
+        return new self('The gateway address must be a public https:// URL.');
+    }
+
     public static function unsavedGateway(): self
     {
         return new self('A send can only be pinned to a gateway that exists in the database.');

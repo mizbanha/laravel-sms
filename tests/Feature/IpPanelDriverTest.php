@@ -116,7 +116,8 @@ it('honours a base URL override for a gateway on the same API at another address
     // The only white-label support offered: another host, the same documented
     // contract. No brand list, no guessing.
     [$gateway] = $this->configureGateway(driver: 'ippanel', mode: DeliveryMode::Text, body: 'Hello {customer_name}');
-    $gateway->forceFill(['options' => ['url' => 'https://api.example-reseller.ir/v1']])->save();
+    // A new address takes its credentials in the same write, or loses them.
+    $gateway->forceFill(['options' => ['url' => 'https://api.example-reseller.ir/v1'], 'credentials' => $gateway->credentials])->save();
 
     Http::fake(['*' => Http::response(ippanelOk())]);
 

@@ -181,7 +181,8 @@ it('lets a gateway override the number format the specification contradicts itse
 
 it('honours a base URL override', function () {
     [$gateway] = $this->configureGateway(driver: 'iranpayamak', mode: DeliveryMode::Text, body: 'Hello {customer_name}');
-    $gateway->forceFill(['options' => ['url' => 'https://api.staging.iranpayamak.com']])->save();
+    // A new address takes its credentials in the same write, or loses them.
+    $gateway->forceFill(['options' => ['url' => 'https://api.staging.iranpayamak.com'], 'credentials' => $gateway->credentials])->save();
 
     Http::fake(['*' => Http::response(iranPayamakOk(), 201)]);
 
